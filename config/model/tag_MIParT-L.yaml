@@ -9,6 +9,7 @@ net:
  _partial_: true
  input_dim: null
  num_classes: null
+ use_amp: ${model.use_amp}
  embed_dims: [128, 512, 128]
 
 defaults:

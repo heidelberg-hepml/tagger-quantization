@@ -171,7 +171,6 @@ def test_slim(seqlen, hidden_v_channels, hidden_s_channels, mlp_ratio, attn_rati
             "training.batchsize=1",
             "data.dataset=mini",
             "model.net.num_blocks=1",
-            "model.net.compile=false",
             f"model.net.mlp_ratio={mlp_ratio}",
             f"model.net.attn_ratio={attn_ratio}",
             f"model.net.hidden_v_channels={hidden_v_channels}",

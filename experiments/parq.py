@@ -92,7 +92,7 @@ def init_param_groups_framesnet(framesnet):
     if isinstance(framesnet.equivectors, MLPVectors):
         params_framesnet = []
         params_framesnet_inout = []
-        layers = framesnet.equivectors.block.mlp.mlp
+        layers = framesnet.equivectors.mlp.mlp
         for i, layer in enumerate(layers):
             if i == 0 or i == len(layers) - 1:
                 params_framesnet_inout += list(layer.parameters())

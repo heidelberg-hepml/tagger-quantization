@@ -89,7 +89,6 @@ def input_quantize_module(module, cfg):
                 bias=(child.bias is not None),
                 **quant_kwargs,
             )
-            module._modules[name] = new_layer
         elif isinstance(child, Conv1d):
             new_layer = QuantConv1d(
                 child.in_channels,
@@ -98,7 +97,6 @@ def input_quantize_module(module, cfg):
                 bias=(child.bias is not None),
                 **quant_kwargs,
             )
-            module._modules[name] = new_layer
         elif isinstance(child, EquiLinear):
             new_layer = QuantEquiLinear(
                 in_mv_channels=child._in_mv_channels,
@@ -109,7 +107,6 @@ def input_quantize_module(module, cfg):
                 bias=child._bias,
                 **quant_kwargs,
             )
-            module._modules[name] = new_layer
         elif isinstance(child, SlimLinear):
             new_layer = QuantSlimLinear(
                 in_v_channels=child._in_v_channels,
@@ -119,9 +116,14 @@ def input_quantize_module(module, cfg):
                 bias=child._bias,
                 **quant_kwargs,
             )
-            module._modules[name] = new_layer
         else:
             input_quantize_module(child, cfg)
+            continue
+
+        # keep the original parameters, including their initialization and requires_grad
+        new_layer._parameters.update(child._parameters)
+        new_layer._modules.update(child._modules)
+        module._modules[name] = new_layer
 
     return module
 

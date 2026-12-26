@@ -4,7 +4,6 @@ from lloca.framesnet.frames import Frames
 from lloca.framesnet.nonequi_frames import IdentityFrames
 from lloca.reps.tensorreps import TensorReps
 from lloca.reps.tensorreps_transform import TensorRepsTransform
-from lloca.utils.lorentz import lorentz_eye
 from lloca.utils.utils import (
     get_batch_from_ptr,
     get_edge_attr,
@@ -95,8 +94,10 @@ class TaggerWrapper(nn.Module):
             dim=0,
             reduce="sum",
             dim_size=B,
-        ).index_select(0, batch_nospurions)
-        jet_local_nospurions = self.trafo_fourmomenta(jet_nospurions, frames_nospurions)
+        )
+        jet_local_nospurions = self.trafo_fourmomenta(
+            jet_nospurions.index_select(0, batch_nospurions), frames_nospurions
+        )
         local_tagging_features_nospurions = get_tagging_features(
             fourmomenta_local_nospurions,
             jet_local_nospurions,
@@ -113,6 +114,7 @@ class TaggerWrapper(nn.Module):
 
         # change dtype (see embedding.py fourmomenta_float64 option)
         features_local_nospurions = features_local_nospurions.to(scalars_nospurions.dtype)
+        jet_nospurions = jet_nospurions.to(scalars_nospurions.dtype)
         frames_nospurions.to(scalars_nospurions.dtype)
 
         return (
@@ -122,6 +124,7 @@ class TaggerWrapper(nn.Module):
             ptr_nospurions,
             batch_nospurions,
             tracker,
+            jet_nospurions,
         )
 
 
@@ -164,6 +167,7 @@ class GraphNetWrapper(AggregatedTaggerWrapper):
             ptr,
             batch,
             tracker,
+            _,
         ) = super().forward(embedding)
 
         edge_index = get_edge_index_from_ptr(ptr, features_local.shape, remove_self_loops=True)
@@ -239,6 +243,7 @@ class TransformerWrapper(AggregatedTaggerWrapper):
             ptr,
             batch,
             tracker,
+            jet,
         ) = super().forward(embedding)
 
         # handle global token
@@ -309,7 +314,9 @@ class TransformerWrapper(AggregatedTaggerWrapper):
 
         # network
         with torch.autocast("cuda", enabled=self.use_amp):
-            outputs = self.net(inputs=features_local, frames=frames, **mask_kwarg)
+            outputs = self.net(
+                inputs=features_local, frames=frames, p_ref=jet, ptr=ptr, **mask_kwarg
+            )
 
         # aggregation
         outputs = outputs[0, ...]
@@ -338,6 +345,7 @@ class ParticleNetWrapper(AggregatedTaggerWrapper):
             _,
             batch,
             tracker,
+            _,
         ) = super().forward(embedding)
         # ParticleNet uses L2 norm in (phi, eta) for kNN
         phieta_local = features_local[..., [4, 5]]
@@ -494,7 +502,8 @@ class ParTWrapper(TaggerWrapper):
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
-        self.net = net(input_dim=self.in_channels, num_classes=self.out_channels, use_amp=use_amp)
+        self.use_amp = use_amp
+        self.net = net(input_dim=self.in_channels, num_classes=self.out_channels)
 
     def forward(self, embedding):
         (
@@ -504,6 +513,7 @@ class ParTWrapper(TaggerWrapper):
             _,
             batch,
             tracker,
+            jet,
         ) = super().forward(embedding)
         fourmomenta_local = fourmomenta_local.to(features_local.dtype)
         fourmomenta_local = fourmomenta_local[..., [1, 2, 3, 0]]  # need (px, py, pz, E)
@@ -516,11 +526,11 @@ class ParTWrapper(TaggerWrapper):
         frames_matrices, _ = to_dense_batch(frames.matrices, batch)
         det, _ = to_dense_batch(frames.det, batch)
         inv, _ = to_dense_batch(frames.inv, batch)
-        frames_matrices[~mask] = lorentz_eye(
-            frames_matrices[~mask].shape[:-2],
-            device=frames.device,
-            dtype=frames.dtype,
-        )
+        # padded particles get identity frames
+        eye = torch.eye(4, device=frames.device, dtype=frames.dtype)
+        frames_matrices[~mask] = eye
+        inv[~mask] = eye
+        det[~mask] = 1
         frames = Frames(
             matrices=frames_matrices,
             is_global=frames.is_global,
@@ -535,12 +545,15 @@ class ParTWrapper(TaggerWrapper):
         mask = mask.unsqueeze(1).float()
 
         # network
-        score = self.net(
-            x=features_local,
-            frames=frames,
-            v=fourmomenta_local,
-            mask=mask,
-        )
+        # detach v, because the pair features have nan gradients for self-pairs
+        with torch.autocast("cuda", enabled=self.use_amp):
+            score = self.net(
+                x=features_local,
+                frames=frames,
+                v=fourmomenta_local.detach(),
+                mask=mask,
+                p_ref=jet,
+            )
         return score, tracker, frames
 
 
@@ -557,6 +570,7 @@ class MIParTWrapper(ParTWrapper):
             _,
             batch,
             tracker,
+            _,
         ) = super(ParTWrapper, self).forward(embedding)
         fourmomenta_local = fourmomenta_local.to(features_local.dtype)
         fourmomenta_local = fourmomenta_local[..., [1, 2, 3, 0]]  # need (px, py, pz, E)

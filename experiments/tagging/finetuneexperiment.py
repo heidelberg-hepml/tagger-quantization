@@ -95,9 +95,9 @@ class TopTaggingFineTuneExperiment(TopTaggingExperiment):
             ).to(self.device)
         elif self.warmstart_cfg.model._target_ == "experiments.tagging.wrappers.ParTWrapper":
             # overwrite output layer, reset parameters for all other layers in the final MLP
-            self.model.net.fc[-1] = torch.nn.Linear(self.model.net.embed_dim, self.num_outputs).to(
-                self.device
-            )
+            self.model.net.fc[-1] = torch.nn.Linear(
+                self.model.net.fc[-1].in_features, self.num_outputs
+            ).to(self.device)
             for module in self.model.net.fc.modules():
                 if hasattr(module, "reset_parameters"):
                     module.reset_parameters()
