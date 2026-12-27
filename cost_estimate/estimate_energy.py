@@ -10,7 +10,7 @@ ARCHNAMES = [
 ]
 DTYPES = [
     ("float32", "float32"),
-    ("bfloat16", "bfloat16"),
+    ("float16", "float16"),
     ("float8", "float8"),
     ("float8", "ternary"),
     ("int8", "int8"),
@@ -20,18 +20,19 @@ DTYPES = [
 
 def get_arch_kwargs(arch):
     if arch == "transformer":
-        return "transformer", dict(blocks=10, channels=128, mlp_ratio=4)
+        return "transformer", dict(blocks=12, channels=128, mlp_ratio=2)
     elif arch == "particletransformer":
         return "particletransformer", dict(
-            blocks=10, channels=128, channels_pair=64, layers_pair=3, mlp_ratio=4
+            blocks=8, blocks_cls=2, channels=128, channels_pair=64, layers_pair=3, mlp_ratio=4
         )
     elif arch == "llocatransformer":
         return "llocatransformer", dict(
-            blocks=10,
+            blocks=12,
             channels=128,
-            mlp_ratio=4,
+            mlp_ratio=2,
             channels_framesnet=32,
             layers_framesnet=2,
+            hidden_v_fraction=0.25,
         )
     elif arch == "lgatr-slim":
         return "lgatr-slim", dict(blocks=12, channels_v=32, channels_s=96, mlp_ratio=4)
@@ -49,6 +50,9 @@ def main(save=True):
             results_sub = dict()
             for dtype_a, dtype_w in DTYPES:
                 dtype_default = dtype_a if dtype_a == "float32" else "float16"
+                if arch == "llocatransformer":
+                    # the framesnet does not use automatic mixed precision
+                    arch_kwargs["framesnet_fp"] = dtype_a == "float16"
                 results_subsub = []
                 for mode in ["Horowitz", "A100-estimate", "H100-estimate"]:
                     energy = estimate_energy(

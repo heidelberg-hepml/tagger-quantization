@@ -6,6 +6,7 @@ ARCHS = [
     "transformer",
     "llocatransformer",
     "llocatransformer-global",
+    "lgatr-slim",
 ]
 BITS = [
     (32, 32),
@@ -17,7 +18,7 @@ BITS = [
 MAP = {
     32: "float32",
     16: "float16",
-    8: "float8",
+    8: "int8",
     1.58: "ternary",
 }
 
@@ -43,6 +44,8 @@ def get_arch_kwargs(arch):
             layers_framesnet=2,
             is_global=True,
         )
+    elif arch == "lgatr-slim":
+        return "lgatr-slim", dict(blocks=1, channels_v=4, channels_s=16, mlp_ratio=1)
     else:
         raise ValueError(f"Unknown architecture: {arch}")
 
@@ -57,6 +60,9 @@ def main(save=True):
             results_sub = dict()
             for bits_a, bits_w in BITS:
                 bits_default = bits_a if bits_a > 16 else 16
+                if arch == "llocatransformer":
+                    # the framesnet does not use automatic mixed precision
+                    arch_kwargs["framesnet_fp"] = bits_a == 16
                 bitops = estimate_bitops(
                     arch,
                     arch_kwargs,

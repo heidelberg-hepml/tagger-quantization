@@ -41,20 +41,20 @@ python run.py -cp config -cn jctagging model=tag_slim training=jc_ParT data.feat
 python run.py -cp config -cn toptaggingft finetune.backbone_path=runs/pretrain/slim-pretrain training=top_slim
 ```
 
-Table 2: Standard JetClass
+Tables 2 and 3: Standard JetClass
 ```bash
 python run.py -cp config -cn jctagging model=tag_slim training=jc_ParT
 python run.py -cp config -cn jctagging model=tag_transformer model/framesnet=learnedpd training=jc_ParT # updated compared to https://arxiv.org/abs/2508.14898, now using smaller Frames-Net
 ```
 
-Table 3: Amplitude regression
+Table 4: Amplitude regression
 
 Run this code in the [lloca-experiments repo](github.com/heidelberg-hepml/lloca-experiments).
 ```bash
 python run.py -cp config -cn amplitudesxl model=amp_slim data.num_train_files=10
 ```
 
-The figure in the right panel of table 3 is obtained by running similar commands for all other networks, and then extracting the amplitudes in the test dataset to create the plot.
+The figure in the right panel of table 4 is obtained by running similar commands for all other networks, and then extracting the amplitudes in the test dataset to create the plot.
 
 Figure 2: Event generation
 
@@ -116,16 +116,16 @@ python run.py -cp config -cn toptaggingft training=top_1k finetune.backbone_path
 python run.py -cp config -cn toptaggingft training=top_1k finetune.backbone_path=runs/pretrain/lloca1k-pretrain finetune.lr_backbone=1e-2 finetune.lr_head=1e-1
 ```
 
-Table 5 (landscape of fp8+QAT top taggers) and Figure 5 (energy consumption of large taggers)
+Table 6 (landscape of int8+QAT top taggers) and Figure 5 (energy consumption of large taggers)
 ```bash
 python run.py -cp config model=tag_top_transformer training=top_transformer # fp32
 python run.py -cp config model=tag_top_transformer training=top_transformer model.use_amp=true # fp16
-python run.py -cp config model=tag_top_transformer training=top_transformer model.use_amp=true inputquant.use=true # fp8
-python run.py -cp config model=tag_top_transformer training=top_transformer training.scheduler=CosineAnnealingLR model.use_amp=true inputquant.use=true weightquant.use=true # fp8+PARQ
-python run.py -cp config model=tag_top_transformer training=top_transformer training.scheduler=CosineAnnealingLR model.use_amp=true inputquant.use=true weightquant.use=true weightquant.prox_map=hard # fp8+STE
+python run.py -cp config model=tag_top_transformer training=top_transformer model.use_amp=true inputquant.use=true # int8
+python run.py -cp config model=tag_top_transformer training=top_transformer training.scheduler=CosineAnnealingLR model.use_amp=true inputquant.use=true weightquant.use=true # int8+PARQ
+python run.py -cp config model=tag_top_transformer training=top_transformer training.scheduler=CosineAnnealingLR model.use_amp=true inputquant.use=true weightquant.use=true weightquant.prox_map=hard # int8+STE
 
 # Repeat the five quantization levels for each network
-# with training.scheduler=CosineAnnealingLR for tag_transformer and fp8+PARQ/STE
+# with training.scheduler=CosineAnnealingLR for tag_top_transformer (also with framesnet) and int8+PARQ/STE
 python run.py -cp config model=tag_ParT training=top_slim
 python run.py -cp config model=tag_top_transformer model/framesnet=learnedpd training=top_transformer
 python run.py -cp config model=tag_slim training=top_slim
@@ -150,16 +150,16 @@ python run.py -cp config model=tag_transformer_1k training=top_1k data.max_parti
 
 The cost models in `cost_estimate/` can be used to estimate the energy consumption (cost measure on GPUs) as well as the number of bit-operations (cost measure on FPGAs).
 
-The cost models are calibrated by comparing the corresponding FLOPs to FLOPs estimated with `torch.utils.flop_counter.FlopCounterMode`. Note that `FlopCounterMode` neglects a range of operations, especially when run on CPU (it neglects attention on CPU in some cases). For this reason, the two FLOPs estimates are not expected to match perfectly.
+The cost models are calibrated by comparing the corresponding FLOPs to FLOPs estimated with `torch.utils.flop_counter.FlopCounterMode`. Note that `FlopCounterMode` only counts matrix multiplications. For this reason, the comparison leaves out the full-precision operations, and the two FLOPs estimates are not expected to match perfectly.
 
 ```bash
-pytest tests/cost_estimate/test_flops.py -s # run on GPU
+pytest tests/cost_estimate/test_flops.py -s
 ```
 
 To reproduce the cost estimates used in the paper, run these commands. They produce `json` files in the same directory that store the information.
 
 ```bash
-# energy cost estimate for 1M taggers
+# energy cost estimate for 2M taggers
 python cost_estimate/estimate_energy.py
 
 # bitops cost for 1k taggers
