@@ -163,6 +163,9 @@ class IntQuantizer(Quantizer):
             else:
                 min_val, max_val = q.amin(dim=dim, keepdim=True), q.amax(dim=dim, keepdim=True)
 
+        # the range has to include zero, otherwise the zeropoint is clamped
+        min_val, max_val = min_val.clamp(max=0), max_val.clamp(min=0)
+
         scale = (max_val - min_val) / (self.qmax - self.qmin)
         scale = torch.where(scale > 0, scale, torch.ones_like(scale))
 

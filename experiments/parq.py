@@ -249,6 +249,7 @@ def param_groups_transformer_helper(
         {
             "params": params_noq,
             "lr": base_lr,
+            "weight_decay": 0,
         },
         {
             "params": params_noq_wd,
@@ -264,6 +265,7 @@ def param_groups_transformer_helper(
         {
             "params": params_noq_head,
             "lr": head_lr,
+            "weight_decay": 0,
         },
         {
             "params": params_noq_wd_head,
@@ -295,6 +297,7 @@ def param_groups_transformer_helper(
         {
             "params": framesnet_params_noq,
             "lr": cfg.training.lr_factor_framesnet * base_lr,
+            "weight_decay": 0,
         },
         {
             "params": framesnet_params_noq_wd,
