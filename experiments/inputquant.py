@@ -388,7 +388,8 @@ class Observer(torch.nn.Module):
         q_min = torch.quantile(sample, q=self.quantile, dim=self.dim, keepdim=True)
         q_max = torch.quantile(sample, q=1 - self.quantile, dim=self.dim, keepdim=True)
         if self.min_val is None:
-            self.min_val, self.max_val = q_min, q_max
+            if q_min.isfinite().all() and q_max.isfinite().all():
+                self.min_val, self.max_val = q_min, q_max
         else:
             self.update(q_min, q_max)
 

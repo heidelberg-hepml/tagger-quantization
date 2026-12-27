@@ -109,6 +109,7 @@ class TaggingExperiment(BaseExperiment):
             num_replicas=self.world_size,
             rank=self.rank,
             shuffle=True,
+            seed=self.cfg.seed or 0,  # the default is a fixed seed
         )
         tst_sampler = torch.utils.data.DistributedSampler(
             self.data_test,

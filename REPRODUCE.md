@@ -102,7 +102,7 @@ python run.py -cp config model=tag_slim training=top_slim
 
 python run.py -cp config model=tag_ParT_10k training=top_10k
 python run.py -cp config model=tag_ParT_100k training=top_100k
-python run.py -cp config model=tag_ParT training=top_ParT
+python run.py -cp config model=tag_ParT training=top_slim
 
 # Repeat with model=tag_X_deep_1k for right plot (including model=tag_ParT_deep_1k)
 python run.py -cp config model=tag_transformer_deep_1k training=top_1k
