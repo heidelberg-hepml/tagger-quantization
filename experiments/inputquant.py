@@ -7,7 +7,7 @@ from lloca.backbone.particletransformer import Attention
 from lloca.equivectors import MLPVectors
 from lloca.framesnet.equi_frames import LearnedFrames
 from torch import Tensor
-from torch.nn import Conv1d, Linear, Module
+from torch.nn import Conv1d, Linear, Module, ModuleList
 
 from experiments.parq import get_quantizer
 from experiments.quantizer import IntQuantizer
@@ -17,7 +17,9 @@ def input_quantize(model, modelname, cfg_inputs):
     # Replace linear layers by linear layers with input quantization inplace
     if cfg_inputs.static.use:
         # the other models have layers with several inputs, which would share a single range
-        assert modelname == "Transformer", f"Static quantization not implemented for {modelname}"
+        assert modelname in ["Transformer", "LGATrSlim"], (
+            f"Static quantization not implemented for {modelname}"
+        )
     if modelname in ["Transformer", "LGATr", "LGATrSlim"]:
         input_quantize_transformer(model, cfg_inputs)
     elif modelname == "ParticleTransformer":
@@ -132,6 +134,8 @@ def input_quantize_module(module, cfg, names=None):
 
 
 class QuantLayer(Module):
+    num_inputs = 1  # number of inputs with their own range
+
     def __init__(
         self,
         *args,
@@ -152,16 +156,19 @@ class QuantLayer(Module):
             assert isinstance(self.quantizer, IntQuantizer), (
                 "Static quantization only supported for IntQuantizer"
             )
-            self.observer = Observer(
-                method=static["method"],
-                dim=self.dim,
-                quantile=static["quantile"],
-                beta=static["beta"] if static["method"] == "ema" else None,
-                obs_start=static["observer_start"],
-                obs_stop=static["observer_stop"],
+            self.observers = ModuleList(
+                Observer(
+                    method=static["method"],
+                    dim=self.dim,
+                    quantile=static["quantile"],
+                    beta=static["beta"] if static["method"] == "ema" else None,
+                    obs_start=static["observer_start"],
+                    obs_stop=static["observer_stop"],
+                )
+                for _ in range(self.num_inputs)
             )
 
-    def ste_quantize(self, input: Tensor, is_weight: bool = False) -> Tensor:
+    def ste_quantize(self, input: Tensor, is_weight: bool = False, input_idx: int = 0) -> Tensor:
         """
         Straight-Through Estimator to quantize activations and weights
         """
@@ -176,10 +183,11 @@ class QuantLayer(Module):
             if self.dim is not None and input.dim() > 2:
                 flat = flat.flatten(1)
             if self.static and not is_weight:
+                observer = self.observers[input_idx]
                 if self.training:
-                    self.observer(flat)
+                    observer(flat)
                 flat_q, _ = self.quantizer.quantize(
-                    flat, self.bits, self.dim, self.observer.min_val, self.observer.max_val
+                    flat, self.bits, self.dim, observer.min_val, observer.max_val
                 )
             else:
                 flat_q, _ = self.quantizer.quantize(flat, self.bits, self.dim)
@@ -288,6 +296,8 @@ class QuantEquiLinear(QuantLayer, EquiLinear):
 
 
 class QuantSlimLinear(QuantLayer, SlimLinear):
+    num_inputs = 5  # 4 vector components and the scalars
+
     def __init__(
         self,
         *args,
@@ -311,9 +321,13 @@ class QuantSlimLinear(QuantLayer, SlimLinear):
     def forward(self, vectors: Tensor, scalars: Tensor) -> tuple[Tensor, Tensor]:
         # one range per component, because light-cone components have very different scales
         vectors = torch.stack(
-            [QuantLayer.ste_quantize(self, component) for component in vectors.unbind(-2)], dim=-2
+            [
+                QuantLayer.ste_quantize(self, component, input_idx=i)
+                for i, component in enumerate(vectors.unbind(-2))
+            ],
+            dim=-2,
         )
-        scalars = QuantLayer.ste_quantize(self, scalars)
+        scalars = QuantLayer.ste_quantize(self, scalars, input_idx=4)
         with self.quantize_params() if self.match_weightquant else nullcontext():
             vectors_out, scalars_out = SlimLinear.forward(self, vectors, scalars)
         return vectors_out, scalars_out

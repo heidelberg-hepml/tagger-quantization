@@ -5,6 +5,7 @@ net:
 
  num_heads: 2
  mlp_ratio: 1
+ mix_streams: true
 
 defaults:
  - tag_slim

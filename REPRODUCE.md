@@ -106,7 +106,14 @@ python run.py -cp config model=tag_ParT training=top_ParT
 
 # Repeat with model=tag_X_deep_1k for right plot (including model=tag_ParT_deep_1k)
 python run.py -cp config model=tag_transformer_deep_1k training=top_1k
+python run.py -cp config model=tag_transformer_deep_1k training=top_1k model/framesnet=learnedpd model/framesnet/equivectors=equimlp_1k # same Frames-Net as in left plot
 # and so on...
+
+# Pretraining + finetuning for left plot (see table 1 for L-GATr-slim)
+python run.py -cp config -cn jctagging model=tag_transformer_1k training=jc_1k data.features=fourmomenta exp_name=pretrain run_name=transformer1k-pretrain
+python run.py -cp config -cn jctagging model=tag_transformer_1k training=jc_1k data.features=fourmomenta data.boost_jet=true model/framesnet=learnedpd model/framesnet/equivectors=equimlp_1k exp_name=pretrain run_name=lloca1k-pretrain
+python run.py -cp config -cn toptaggingft training=top_1k finetune.backbone_path=runs/pretrain/transformer1k-pretrain finetune.lr_backbone=1e-2 finetune.lr_head=1e-1
+python run.py -cp config -cn toptaggingft training=top_1k finetune.backbone_path=runs/pretrain/lloca1k-pretrain finetune.lr_backbone=1e-2 finetune.lr_head=1e-1
 ```
 
 Table 5 (landscape of fp8+QAT top taggers) and Figure 5 (energy consumption of large taggers)
@@ -133,8 +140,9 @@ python run.py -cp config model=tag_transformer_1k training=top_1k model.use_amp=
 # Repeat the three quantization levels for the following networks
 python run.py -cp config model=tag_transformer_1k training=top_1k model/framesnet=learnedpd model/framesnet/equivectors=equimlp_1k
 python run.py -cp config model=tag_transformer_1k training=top_1k model/framesnet=learnedpd model/framesnet/equivectors=equimlp_1k model.framesnet.is_global=true
+python run.py -cp config model=tag_slim_1k training=top_1k
 
-# Repeat the three quantization levels for the three networks with less than 30 jet constituents
+# Repeat the three quantization levels for the four networks with less than 30 jet constituents
 python run.py -cp config model=tag_transformer_1k training=top_1k data.max_particles=30
 ```
 

@@ -20,6 +20,7 @@ net:
  mlp_ratio: 2
  attn_ratio: 2
  lightcone: true
+ mix_streams: false
 
 defaults:
  - framesnet: identity
