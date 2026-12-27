@@ -172,7 +172,8 @@ class QuantLayer(Module):
         with torch.no_grad():
             # quantize in float32, to not add the rounding errors of float16 inputs
             flat = input.float()
-            if input.dim() > 2:
+            # only flatten if needed, because it can break torch.compile
+            if self.dim is not None and input.dim() > 2:
                 flat = flat.flatten(1)
             if self.static and not is_weight:
                 if self.training:

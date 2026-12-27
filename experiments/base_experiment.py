@@ -12,6 +12,7 @@ import pytorch_optimizer
 import torch
 import torch.distributed as dist
 from hydra.utils import instantiate
+from lloca.framesnet.equi_frames import LearnedFrames
 from omegaconf import OmegaConf, errors, open_dict
 from torch.cuda.amp import GradScaler
 from torch_ema import ExponentialMovingAverage
@@ -160,6 +161,14 @@ class BaseExperiment:
         self.model.to(self.device, dtype=self.dtype)
         if self.ema is not None:
             self.ema.to(self.device)
+
+        if self.cfg.compile:
+            assert not self.cfg.inputquant.static.use, (
+                "Static quantization would recompile in each step, because the observer counts steps"
+            )
+            self.model.net.compile(dynamic=True)
+            if isinstance(self.model.framesnet, LearnedFrames):
+                self.model.framesnet.compile(dynamic=True)
 
         if self.world_size > 1:
             self.model.net = torch.nn.parallel.DistributedDataParallel(

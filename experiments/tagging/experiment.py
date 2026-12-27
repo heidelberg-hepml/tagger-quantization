@@ -5,14 +5,18 @@ from contextlib import nullcontext
 import numpy as np
 import torch
 from sklearn.metrics import accuracy_score, roc_auc_score, roc_curve
-from torch_geometric.loader import DataLoader
+from torch.utils.data import DataLoader, default_convert
 
 from experiments.base_experiment import BaseExperiment
 from experiments.logger import LOGGER
 from experiments.mlflow import log_mlflow
 from experiments.parq import temporary_quantize
 from experiments.tagging.dataset import TopTaggingDataset
-from experiments.tagging.embedding import embed_tagging_data, get_num_tagging_features
+from experiments.tagging.embedding import (
+    dense_to_sparse_jet,
+    embed_tagging_data,
+    get_num_tagging_features,
+)
 from experiments.tagging.plots import plot_mixer
 
 
@@ -93,16 +97,9 @@ class TaggingExperiment(BaseExperiment):
     def _init_data(self, Dataset, data_path):
         LOGGER.info(f"Creating {Dataset.__name__} from {data_path}")
         t0 = time.time()
-        self.data_train = Dataset()
-        self.data_test = Dataset()
-        self.data_val = Dataset()
-        kwargs = dict(
-            network_float64=self.cfg.use_float64,
-            momentum_float64=self.cfg.data.momentum_float64,
-        )
-        self.data_train.load_data(data_path, "train", **kwargs)
-        self.data_test.load_data(data_path, "test", **kwargs)
-        self.data_val.load_data(data_path, "val", **kwargs)
+        self.data_train = Dataset(data_path, "train")
+        self.data_test = Dataset(data_path, "test")
+        self.data_val = Dataset(data_path, "val")
         dt = time.time() - t0
         LOGGER.info(f"Finished creating datasets after {dt:.2f} s = {dt / 60:.2f} min")
 
@@ -130,16 +127,19 @@ class TaggingExperiment(BaseExperiment):
             dataset=self.data_train,
             batch_size=self.cfg.training.batchsize // self.world_size,
             sampler=trn_sampler,
+            collate_fn=default_convert,
         )
         self.test_loader = DataLoader(
             dataset=self.data_test,
             batch_size=self.cfg.evaluation.batchsize // self.world_size,
             sampler=tst_sampler,
+            collate_fn=default_convert,
         )
         self.val_loader = DataLoader(
             dataset=self.data_val,
             batch_size=self.cfg.evaluation.batchsize // self.world_size,
             sampler=val_sampler,
+            collate_fn=default_convert,
         )
 
         LOGGER.info(
@@ -377,11 +377,14 @@ class TaggingExperiment(BaseExperiment):
         return loss, metrics
 
     def _extract_batch(self, batch):
-        batch = batch.to(self.device)
-        fourmomenta = batch.x.to(self.momentum_dtype)
-        scalars = batch.scalars.to(self.dtype)
-        ptr = batch.ptr
-        label = batch.label.to(self.dtype)
+        fourmomenta, label = batch
+        fourmomenta = fourmomenta.to(self.device).to(self.momentum_dtype).transpose(1, 2)
+        label = label.to(self.device).to(self.dtype)
+        # no scalar information
+        scalars = fourmomenta.new_zeros(
+            fourmomenta.shape[0], 0, fourmomenta.shape[2], dtype=self.dtype
+        )
+        fourmomenta, scalars, ptr = dense_to_sparse_jet(fourmomenta, scalars)
         return fourmomenta, scalars, ptr, label
 
     def _get_ypred_and_label(self, batch):

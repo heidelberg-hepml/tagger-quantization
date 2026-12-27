@@ -4,7 +4,7 @@ batchsize: 512
 lr: 1e-3
 weight_decay: 0.01
 iterations: 48000 # 20 epochs
-validate_every_n_steps: 2400 # after each epoch
+validate_every_n_steps: 12000 # after every 5 epochs
 optimizer: Ranger
 scheduler: flat+decay
 

@@ -23,13 +23,10 @@ def execute(exp, architecture, arch_kwargs, seqlen):
 
     # generate fake data
     iterator = iter(exp.train_loader)
-    data = next(iterator)
-    while data.x.shape[0] < seqlen:
-        data = next(iterator)
-    data.x = data.x[:seqlen]
-    data.scalars = data.scalars[:seqlen]
-    data.batch = data.batch[:seqlen]
-    data.ptr[-1] = seqlen
+    fourmomenta, label = next(iterator)
+    while (fourmomenta != 0).any(dim=-1).sum() < seqlen:
+        fourmomenta, label = next(iterator)
+    data = [fourmomenta[:, :seqlen], label]
 
     with (
         FlopCounterMode(display=False) as flop_counter,
