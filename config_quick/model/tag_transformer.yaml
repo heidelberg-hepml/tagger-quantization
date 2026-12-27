@@ -18,6 +18,7 @@ net:
  num_heads: 2
  mlp_factor: 4
  checkpoint_blocks: false
+ lightcone: true
 
 defaults:
  - framesnet: identity

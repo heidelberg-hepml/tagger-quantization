@@ -330,8 +330,8 @@ class BaseExperiment:
         )
         LOGGER.info(f"Using device {self.device}; see {self.world_size} GPUs in total")
         self.dtype = torch.float64 if self.cfg.use_float64 else torch.float32
-        if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
-            torch.set_autocast_gpu_dtype(torch.bfloat16)
+        self.autocast_dtype = torch.bfloat16 if self.cfg.autocast_bfloat16 else torch.float16
+        torch.set_autocast_gpu_dtype(self.autocast_dtype)
         LOGGER.debug(f"Using dtype {self.dtype}")
 
         torch.set_float32_matmul_precision(self.cfg.float32_matmul_precision)
@@ -516,7 +516,7 @@ class BaseExperiment:
 
     def _init_scaler(self):
         use_amp = OmegaConf.select(self.cfg.model, "use_amp", default=False)
-        self.scaler = GradScaler(enabled=use_amp)
+        self.scaler = GradScaler(enabled=use_amp and self.autocast_dtype == torch.float16)
 
         # load existing scaler if specified
         if self.warm_start and use_amp:
@@ -742,11 +742,15 @@ class BaseExperiment:
                 LOGGER.warning(
                     f"Skipping iteration {step}, gradient norm {grad_norm} exceeds maximum {self.cfg.training.max_grad_norm}"
                 )
+                self.scaler.update()
                 return
-        self.scaler.step(self.optimizer)
+        if torch.isfinite(grad_norm):
+            self.scaler.step(self.optimizer)
+            if self.ema is not None:
+                self.ema.update()
+        else:
+            LOGGER.warning(f"Skipping update {step}, gradient norm is non-finite ({grad_norm})")
         self.scaler.update()
-        if self.ema is not None:
-            self.ema.update()
 
         if self.cfg.training.scheduler in [
             "OneCycleLR",

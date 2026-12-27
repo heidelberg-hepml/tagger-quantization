@@ -1,4 +1,5 @@
 import torch
+from lgatr import get_lightcone_frame
 from lloca.utils.lorentz import lorentz_squarednorm
 from lloca.utils.polar_decomposition import restframe_boost
 from lloca.utils.utils import get_batch_from_ptr
@@ -110,28 +111,24 @@ def embed_tagging_data(fourmomenta, scalars, ptr, cfg_data):
 
     batch = get_batch_from_ptr(ptr)
 
-    if cfg_data.boost_jet:
-        # boost to the jet rest frame to avoid large boosts
-        jet = scatter(
-            fourmomenta[~is_spurion], batch[~is_spurion], dim=0, reduce="sum"
-        ).index_select(0, batch)
-        jet_boost = restframe_boost(jet)
-        fourmomenta = torch.einsum("ijk,ik->ij", jet_boost, fourmomenta)
-
-    jet = scatter(fourmomenta[~is_spurion], batch[~is_spurion], dim=0, reduce="sum").index_select(
-        0, batch
-    )
+    jet = scatter(fourmomenta[~is_spurion], batch[~is_spurion], dim=0, reduce="sum")
     tagging_features = get_tagging_features(
         fourmomenta,
-        jet,
+        jet.index_select(0, batch),
         tagging_features=cfg_data.tagging_features,
     )
     tagging_features[is_spurion] = 0
 
     tagging_features = tagging_features.to(scalars.dtype)
 
+    if cfg_data.boost_jet:
+        # go to the jet rest frame to avoid large boosts, only after computing the tagging features
+        trafo, jet = canonicalize_jet(jet)
+        fourmomenta = torch.einsum("ijk,ik->ij", trafo.index_select(0, batch), fourmomenta)
+
     embedding = {
         "fourmomenta": fourmomenta,
+        "jet": jet,
         "scalars": scalars,
         "is_spurion": is_spurion,
         "tagging_features": tagging_features,
@@ -139,6 +136,36 @@ def embed_tagging_data(fourmomenta, scalars, ptr, cfg_data):
         "ptr": ptr,
     }
     return embedding
+
+
+def canonicalize_jet(jet):
+    """
+    Construct Lorentz transformations into the jet rest frame, with the jet direction along the z-axis
+
+    Parameters
+    ----------
+    jet: torch.tensor of shape (batchsize, 4)
+        Jet momenta in the format (E, px, py, pz)
+
+    Returns
+    -------
+    trafo: torch.tensor of shape (batchsize, 4, 4)
+    jet_canonical: torch.tensor of shape (batchsize, 4)
+        Transformed jet momenta (E, 0, 0, pz>=0)
+    """
+    assert jet.dtype == torch.float64, "boost_jet requires momentum_float64"
+    # limit the boost to gamma=1e3 for almost massless jets
+    p2 = jet[:, 1:].square().sum(dim=-1, keepdim=True)
+    m2 = torch.maximum(jet[:, :1].square() - p2, (jet[:, :1] / 1e3).square())
+    boost = restframe_boost(torch.cat([(p2 + m2).sqrt(), jet[:, 1:]], dim=-1))
+    lightcone_z = get_lightcone_frame(jet.new_tensor([1.0, 0.0, 0.0, 1.0]))
+    trafo = lightcone_z.mT @ get_lightcone_frame(jet) @ boost
+
+    # remove rounding errors from the direction, because the light-cone frame depends on it
+    jet_canonical = torch.einsum("ijk,ik->ij", trafo, jet)
+    jet_canonical[:, 3] = jet_canonical[:, 1:].norm(dim=-1)
+    jet_canonical[:, 1:3] = 0.0
+    return trafo, jet_canonical
 
 
 def dense_to_sparse_jet(fourmomenta_dense, scalars_dense):

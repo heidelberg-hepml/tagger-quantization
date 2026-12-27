@@ -80,7 +80,8 @@ class TaggingExperiment(BaseExperiment):
                 )
                 self.cfg.model.framesnet.equivectors.num_scalars = self.extra_scalars
                 self.cfg.model.framesnet.equivectors.num_scalars += num_tagging_features
-            else:
+            framesnet = self.cfg.model.framesnet._target_.rsplit(".", 1)[-1]
+            if framesnet not in ["LearnedPDFrames", "LearnedSO13Frames", "LearnedRestFrames"]:
                 # not allowed, because the network is not Lorentz-equivariant
                 self.cfg.data.boost_jet = False
         else:
@@ -251,6 +252,13 @@ class TaggingExperiment(BaseExperiment):
                 labels_predict.append(y_pred.cpu().float())
         labels_true, labels_predict = torch.cat(labels_true), torch.cat(labels_predict)
 
+        mask = torch.isfinite(labels_predict)
+        if not mask.all():
+            LOGGER.warning(
+                f"Setting {(~mask).sum().item()} non-finite values in labels_predict to zero"
+            )
+            labels_predict[~mask] = 0.0
+
         if mode == "eval":
             metrics["labels_true"], metrics["labels_predict"] = (
                 labels_true,
@@ -261,17 +269,6 @@ class TaggingExperiment(BaseExperiment):
         metrics["loss"] = torch.nn.functional.binary_cross_entropy_with_logits(
             labels_predict, labels_true
         ).item()
-        if not torch.isfinite(labels_predict).all():
-            mask = torch.isfinite(labels_predict)
-            LOGGER.warning(
-                f"Non-finite values ({(~mask).sum().item()}) in labels_predict detected during evaluation"
-            )
-            if mode == "eval":
-                # only loss is required
-                return metrics
-            else:
-                # set non-finite predictions to zero and continue
-                labels_predict[~mask] = 0.0
         labels_predict = torch.nn.functional.sigmoid(labels_predict)
         labels_true, labels_predict = labels_true.numpy(), labels_predict.numpy()
 
