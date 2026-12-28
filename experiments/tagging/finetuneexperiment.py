@@ -2,8 +2,7 @@ import os
 
 import torch
 from hydra.core.hydra_config import HydraConfig
-from lgatr.layers.linear import EquiLinear
-from lgatr.nets.lgatr_slim import Linear as LorentzLinear
+from lgatr.layers import EquiLinear, SlimLinear
 from omegaconf import OmegaConf, open_dict
 from torch_ema import ExponentialMovingAverage
 
@@ -96,9 +95,9 @@ class TopTaggingFineTuneExperiment(TopTaggingExperiment):
             ).to(self.device)
         elif self.warmstart_cfg.model._target_ == "experiments.tagging.wrappers.ParTWrapper":
             # overwrite output layer, reset parameters for all other layers in the final MLP
-            self.model.net.fc[-1] = torch.nn.Linear(self.model.net.embed_dim, self.num_outputs).to(
-                self.device
-            )
+            self.model.net.fc[-1] = torch.nn.Linear(
+                self.model.net.fc[-1].in_features, self.num_outputs
+            ).to(self.device)
             for module in self.model.net.fc.modules():
                 if hasattr(module, "reset_parameters"):
                     module.reset_parameters()
@@ -106,11 +105,12 @@ class TopTaggingFineTuneExperiment(TopTaggingExperiment):
             self.model.net.linear_out = EquiLinear(
                 in_mv_channels=self.cfg.model.net.hidden_mv_channels,
                 out_mv_channels=self.num_outputs,
+                primitives=self.model.net.primitives,
                 in_s_channels=self.cfg.model.net.hidden_s_channels,
                 out_s_channels=self.cfg.model.net.out_s_channels,
             ).to(self.device)
         elif self.warmstart_cfg.model._target_ == "experiments.tagging.wrappers.LGATrSlimWrapper":
-            self.model.net.linear_out = LorentzLinear(
+            self.model.net.linear_out = SlimLinear(
                 in_v_channels=self.cfg.model.net.hidden_v_channels,
                 out_v_channels=self.cfg.model.net.out_v_channels,
                 in_s_channels=self.cfg.model.net.hidden_s_channels,

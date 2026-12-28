@@ -4,6 +4,7 @@ net:
  num_blocks: 10
 
  num_heads: 4
+ mix_streams: true
 
 defaults:
  - tag_slim

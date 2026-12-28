@@ -5,14 +5,18 @@ from contextlib import nullcontext
 import numpy as np
 import torch
 from sklearn.metrics import accuracy_score, roc_auc_score, roc_curve
-from torch_geometric.loader import DataLoader
+from torch.utils.data import DataLoader, default_convert
 
 from experiments.base_experiment import BaseExperiment
 from experiments.logger import LOGGER
 from experiments.mlflow import log_mlflow
 from experiments.parq import temporary_quantize
 from experiments.tagging.dataset import TopTaggingDataset
-from experiments.tagging.embedding import embed_tagging_data, get_num_tagging_features
+from experiments.tagging.embedding import (
+    dense_to_sparse_jet,
+    embed_tagging_data,
+    get_num_tagging_features,
+)
 from experiments.tagging.plots import plot_mixer
 
 
@@ -80,7 +84,8 @@ class TaggingExperiment(BaseExperiment):
                 )
                 self.cfg.model.framesnet.equivectors.num_scalars = self.extra_scalars
                 self.cfg.model.framesnet.equivectors.num_scalars += num_tagging_features
-            else:
+            framesnet = self.cfg.model.framesnet._target_.rsplit(".", 1)[-1]
+            if framesnet not in ["LearnedPDFrames", "LearnedSO13Frames", "LearnedRestFrames"]:
                 # not allowed, because the network is not Lorentz-equivariant
                 self.cfg.data.boost_jet = False
         else:
@@ -92,16 +97,9 @@ class TaggingExperiment(BaseExperiment):
     def _init_data(self, Dataset, data_path):
         LOGGER.info(f"Creating {Dataset.__name__} from {data_path}")
         t0 = time.time()
-        self.data_train = Dataset()
-        self.data_test = Dataset()
-        self.data_val = Dataset()
-        kwargs = dict(
-            network_float64=self.cfg.use_float64,
-            momentum_float64=self.cfg.data.momentum_float64,
-        )
-        self.data_train.load_data(data_path, "train", **kwargs)
-        self.data_test.load_data(data_path, "test", **kwargs)
-        self.data_val.load_data(data_path, "val", **kwargs)
+        self.data_train = Dataset(data_path, "train")
+        self.data_test = Dataset(data_path, "test")
+        self.data_val = Dataset(data_path, "val")
         dt = time.time() - t0
         LOGGER.info(f"Finished creating datasets after {dt:.2f} s = {dt / 60:.2f} min")
 
@@ -111,6 +109,7 @@ class TaggingExperiment(BaseExperiment):
             num_replicas=self.world_size,
             rank=self.rank,
             shuffle=True,
+            seed=self.cfg.seed or 0,  # the default is a fixed seed
         )
         tst_sampler = torch.utils.data.DistributedSampler(
             self.data_test,
@@ -129,16 +128,19 @@ class TaggingExperiment(BaseExperiment):
             dataset=self.data_train,
             batch_size=self.cfg.training.batchsize // self.world_size,
             sampler=trn_sampler,
+            collate_fn=default_convert,
         )
         self.test_loader = DataLoader(
             dataset=self.data_test,
             batch_size=self.cfg.evaluation.batchsize // self.world_size,
             sampler=tst_sampler,
+            collate_fn=default_convert,
         )
         self.val_loader = DataLoader(
             dataset=self.data_val,
             batch_size=self.cfg.evaluation.batchsize // self.world_size,
             sampler=val_sampler,
+            collate_fn=default_convert,
         )
 
         LOGGER.info(
@@ -251,6 +253,13 @@ class TaggingExperiment(BaseExperiment):
                 labels_predict.append(y_pred.cpu().float())
         labels_true, labels_predict = torch.cat(labels_true), torch.cat(labels_predict)
 
+        mask = torch.isfinite(labels_predict)
+        if not mask.all():
+            LOGGER.warning(
+                f"Setting {(~mask).sum().item()} non-finite values in labels_predict to zero"
+            )
+            labels_predict[~mask] = 0.0
+
         if mode == "eval":
             metrics["labels_true"], metrics["labels_predict"] = (
                 labels_true,
@@ -261,17 +270,6 @@ class TaggingExperiment(BaseExperiment):
         metrics["loss"] = torch.nn.functional.binary_cross_entropy_with_logits(
             labels_predict, labels_true
         ).item()
-        if not torch.isfinite(labels_predict).all():
-            mask = torch.isfinite(labels_predict)
-            LOGGER.warning(
-                f"Non-finite values ({(~mask).sum().item()}) in labels_predict detected during evaluation"
-            )
-            if mode == "eval":
-                # only loss is required
-                return metrics
-            else:
-                # set non-finite predictions to zero and continue
-                labels_predict[~mask] = 0.0
         labels_predict = torch.nn.functional.sigmoid(labels_predict)
         labels_true, labels_predict = labels_true.numpy(), labels_predict.numpy()
 
@@ -380,11 +378,14 @@ class TaggingExperiment(BaseExperiment):
         return loss, metrics
 
     def _extract_batch(self, batch):
-        batch = batch.to(self.device)
-        fourmomenta = batch.x.to(self.momentum_dtype)
-        scalars = batch.scalars.to(self.dtype)
-        ptr = batch.ptr
-        label = batch.label.to(self.dtype)
+        fourmomenta, label = batch
+        fourmomenta = fourmomenta.to(self.device).to(self.momentum_dtype).transpose(1, 2)
+        label = label.to(self.device).to(self.dtype)
+        # no scalar information
+        scalars = fourmomenta.new_zeros(
+            fourmomenta.shape[0], 0, fourmomenta.shape[2], dtype=self.dtype
+        )
+        fourmomenta, scalars, ptr = dense_to_sparse_jet(fourmomenta, scalars)
         return fourmomenta, scalars, ptr, label
 
     def _get_ypred_and_label(self, batch):

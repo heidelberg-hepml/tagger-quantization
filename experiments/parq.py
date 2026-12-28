@@ -92,7 +92,7 @@ def init_param_groups_framesnet(framesnet):
     if isinstance(framesnet.equivectors, MLPVectors):
         params_framesnet = []
         params_framesnet_inout = []
-        layers = framesnet.equivectors.block.mlp.mlp
+        layers = framesnet.equivectors.mlp.mlp
         for i, layer in enumerate(layers):
             if i == 0 or i == len(layers) - 1:
                 params_framesnet_inout += list(layer.parameters())
@@ -116,7 +116,9 @@ def init_param_groups_transformer(model, cfg):
         params_attn += list(block.attention.parameters())
         params_mlp += list(block.mlp.parameters())
 
-    params_noq = []
+    # anything not covered above should not be quantized (e.g. norm params)
+    collected = {id(p) for p in params_in + params_out + params_attn + params_mlp}
+    params_noq = [p for p in model.net.parameters() if id(p) not in collected]
 
     if isinstance(model.framesnet, LearnedFrames):
         params_framesnet, params_framesnet_inout = init_param_groups_framesnet(model.framesnet)
@@ -247,6 +249,7 @@ def param_groups_transformer_helper(
         {
             "params": params_noq,
             "lr": base_lr,
+            "weight_decay": 0,
         },
         {
             "params": params_noq_wd,
@@ -262,6 +265,7 @@ def param_groups_transformer_helper(
         {
             "params": params_noq_head,
             "lr": head_lr,
+            "weight_decay": 0,
         },
         {
             "params": params_noq_wd_head,
@@ -293,6 +297,7 @@ def param_groups_transformer_helper(
         {
             "params": framesnet_params_noq,
             "lr": cfg.training.lr_factor_framesnet * base_lr,
+            "weight_decay": 0,
         },
         {
             "params": framesnet_params_noq_wd,

@@ -2,11 +2,12 @@ from contextlib import contextmanager, nullcontext
 
 import torch
 from lgatr.layers import EquiLinear
-from lgatr.nets.lgatr_slim import Linear as SlimEquiLinear
+from lgatr.layers.slim_layers import SlimLinear
+from lloca.backbone.particletransformer import Attention
 from lloca.equivectors import MLPVectors
 from lloca.framesnet.equi_frames import LearnedFrames
 from torch import Tensor
-from torch.nn import Conv1d, Linear, Module
+from torch.nn import Conv1d, Linear, Module, ModuleList
 
 from experiments.parq import get_quantizer
 from experiments.quantizer import IntQuantizer
@@ -14,6 +15,11 @@ from experiments.quantizer import IntQuantizer
 
 def input_quantize(model, modelname, cfg_inputs):
     # Replace linear layers by linear layers with input quantization inplace
+    if cfg_inputs.static.use:
+        # the other models have layers with several inputs, which would share a single range
+        assert modelname in ["Transformer", "LGATrSlim"], (
+            f"Static quantization not implemented for {modelname}"
+        )
     if modelname in ["Transformer", "LGATr", "LGATrSlim"]:
         input_quantize_transformer(model, cfg_inputs)
     elif modelname == "ParticleTransformer":
@@ -49,12 +55,10 @@ def input_quantize_transformer(model, cfg_inputs):
 
 def input_quantize_ParT(model, cfg_inputs):
     if cfg_inputs.mlp:
-        for i, m in enumerate(model.net.embed.embed):
-            if i > 3:
-                input_quantize_module(module=m, cfg=cfg_inputs)
-        for i, m in enumerate(model.net.pair_embed.embed):
-            if i > 3:
-                input_quantize_module(module=m, cfg=cfg_inputs)
+        for embed in [model.net.embed.embed, model.net.pair_embed.embed]:
+            # keep the first linear layer in high precision
+            names = [str(i) for i in range(4, len(embed))]
+            input_quantize_module(module=embed, cfg=cfg_inputs, names=names)
 
     for block in model.net.blocks + model.net.cls_blocks:
         if cfg_inputs.attn:
@@ -62,18 +66,17 @@ def input_quantize_ParT(model, cfg_inputs):
                 module=block.attn,
                 cfg=cfg_inputs,
             )
+            block.attn.__class__ = QuantParTAttention
         if cfg_inputs.mlp:
             input_quantize_module(
-                module=block.fc1,
+                module=block,
                 cfg=cfg_inputs,
-            )
-            input_quantize_module(
-                module=block.fc2,
-                cfg=cfg_inputs,
+                names=["fc1", "fc2"],
             )
 
 
-def input_quantize_module(module, cfg):
+def input_quantize_module(module, cfg, names=None):
+    # Replace the linear layers in all children of module, or only in the children listed in names
     quant_kwargs = dict(
         quantizer=cfg.quantizer,
         bits=cfg.bits,
@@ -82,6 +85,8 @@ def input_quantize_module(module, cfg):
         match_weightquant=cfg.match_weightquant,
     )
     for name, child in list(module.named_children()):
+        if names is not None and name not in names:
+            continue
         if isinstance(child, Linear):
             new_layer = QuantLinear(
                 child.in_features,
@@ -89,7 +94,6 @@ def input_quantize_module(module, cfg):
                 bias=(child.bias is not None),
                 **quant_kwargs,
             )
-            module._modules[name] = new_layer
         elif isinstance(child, Conv1d):
             new_layer = QuantConv1d(
                 child.in_channels,
@@ -98,19 +102,18 @@ def input_quantize_module(module, cfg):
                 bias=(child.bias is not None),
                 **quant_kwargs,
             )
-            module._modules[name] = new_layer
         elif isinstance(child, EquiLinear):
             new_layer = QuantEquiLinear(
                 in_mv_channels=child._in_mv_channels,
                 out_mv_channels=child._out_mv_channels,
+                primitives=child.primitives,
                 in_s_channels=(child._in_s_channels if child._in_s_channels is not None else 0),
                 out_s_channels=(child._out_s_channels if child._out_s_channels is not None else 0),
                 bias=child._bias,
                 **quant_kwargs,
             )
-            module._modules[name] = new_layer
-        elif isinstance(child, SlimEquiLinear):
-            new_layer = QuantSlimEquiLinear(
+        elif isinstance(child, SlimLinear):
+            new_layer = QuantSlimLinear(
                 in_v_channels=child._in_v_channels,
                 out_v_channels=child._out_v_channels,
                 in_s_channels=child._in_s_channels,
@@ -118,14 +121,21 @@ def input_quantize_module(module, cfg):
                 bias=child._bias,
                 **quant_kwargs,
             )
-            module._modules[name] = new_layer
         else:
             input_quantize_module(child, cfg)
+            continue
+
+        # keep the original parameters, including their initialization and requires_grad
+        new_layer._parameters.update(child._parameters)
+        new_layer._modules.update(child._modules)
+        module._modules[name] = new_layer
 
     return module
 
 
 class QuantLayer(Module):
+    num_inputs = 1  # number of inputs with their own range
+
     def __init__(
         self,
         *args,
@@ -146,16 +156,19 @@ class QuantLayer(Module):
             assert isinstance(self.quantizer, IntQuantizer), (
                 "Static quantization only supported for IntQuantizer"
             )
-            self.observer = Observer(
-                method=static["method"],
-                dim=self.dim,
-                quantile=static["quantile"],
-                beta=static["beta"] if static["method"] == "ema" else None,
-                obs_start=static["observer_start"],
-                obs_stop=static["observer_stop"],
+            self.observers = ModuleList(
+                Observer(
+                    method=static["method"],
+                    dim=self.dim,
+                    quantile=static["quantile"],
+                    beta=static["beta"] if static["method"] == "ema" else None,
+                    obs_start=static["observer_start"],
+                    obs_stop=static["observer_stop"],
+                )
+                for _ in range(self.num_inputs)
             )
 
-    def ste_quantize(self, input: Tensor, is_weight: bool = False) -> Tensor:
+    def ste_quantize(self, input: Tensor, is_weight: bool = False, input_idx: int = 0) -> Tensor:
         """
         Straight-Through Estimator to quantize activations and weights
         """
@@ -163,20 +176,22 @@ class QuantLayer(Module):
             # handle empty parameter tensors
             return input
         shape = input.shape
-        if input.dim() > 2:
-            flat = input.view(input.size(0), -1)
-        else:
-            flat = input
         with torch.no_grad():
+            # quantize in float32, to not add the rounding errors of float16 inputs
+            flat = input.float()
+            # only flatten if needed, because it can break torch.compile
+            if self.dim is not None and input.dim() > 2:
+                flat = flat.flatten(1)
             if self.static and not is_weight:
+                observer = self.observers[input_idx]
                 if self.training:
-                    self.observer(flat)
+                    observer(flat)
                 flat_q, _ = self.quantizer.quantize(
-                    flat, self.bits, self.dim, self.observer.min_val, self.observer.max_val
+                    flat, self.bits, self.dim, observer.min_val, observer.max_val
                 )
             else:
                 flat_q, _ = self.quantizer.quantize(flat, self.bits, self.dim)
-        input_q = flat_q.view(shape)
+        input_q = flat_q.view(shape).to(input.dtype)
         output = input + (input_q - input).detach()
         return output
 
@@ -280,7 +295,9 @@ class QuantEquiLinear(QuantLayer, EquiLinear):
         return output_mv, output_s
 
 
-class QuantSlimEquiLinear(QuantLayer, SlimEquiLinear):
+class QuantSlimLinear(QuantLayer, SlimLinear):
+    num_inputs = 5  # 4 vector components and the scalars
+
     def __init__(
         self,
         *args,
@@ -302,11 +319,30 @@ class QuantSlimEquiLinear(QuantLayer, SlimEquiLinear):
         )
 
     def forward(self, vectors: Tensor, scalars: Tensor) -> tuple[Tensor, Tensor]:
-        vectors = QuantLayer.ste_quantize(self, vectors)
-        scalars = QuantLayer.ste_quantize(self, scalars)
+        # one range per component, because light-cone components have very different scales
+        vectors = torch.stack(
+            [
+                QuantLayer.ste_quantize(self, component, input_idx=i)
+                for i, component in enumerate(vectors.unbind(-2))
+            ],
+            dim=-2,
+        )
+        scalars = QuantLayer.ste_quantize(self, scalars, input_idx=4)
         with self.quantize_params() if self.match_weightquant else nullcontext():
-            vectors_out, scalars_out = SlimEquiLinear.forward(self, vectors, scalars)
+            vectors_out, scalars_out = SlimLinear.forward(self, vectors, scalars)
         return vectors_out, scalars_out
+
+
+class QuantParTAttention(Attention):
+    """ParT attention does not call in_proj but only uses its weights, so we quantize it here."""
+
+    def forward(self, query: Tensor, key: Tensor, value: Tensor, **kwargs):
+        assert key is value
+        in_proj = self.in_proj
+        key_q = in_proj.ste_quantize(key)
+        query_q = key_q if query is key else in_proj.ste_quantize(query)
+        with in_proj.quantize_params() if in_proj.match_weightquant else nullcontext():
+            return super().forward(query_q, key_q, key_q, **kwargs)
 
 
 class Observer(torch.nn.Module):
@@ -342,31 +378,25 @@ class Observer(torch.nn.Module):
             state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
         )
 
-    def init_vals(self, input: Tensor):
-        if self.dim is None:
-            indices = torch.randperm(input.numel(), device=input.device)[:100000]
-            sample = input.flatten()[indices].to(torch.float32)
-            self.min_val = torch.quantile(sample, q=self.quantile)
-            self.max_val = torch.quantile(sample, q=1 - self.quantile)
-        else:
-            indices = torch.randperm(input.size(0), device=input.device)[:100000]
-            sample = input[indices].to(torch.float32)
-            self.min_val = torch.quantile(sample, q=self.quantile, dim=self.dim, keepdim=True)
-            self.max_val = torch.quantile(sample, q=1 - self.quantile, dim=self.dim, keepdim=True)
-
     def observe(self, input: Tensor):
         # quantile function has a bound on input numel
-        if self.dim is None:
-            indices = torch.randperm(input.numel(), device=input.device)[:100000]
-            sample = input.flatten()[indices].to(torch.float32)
-        else:
-            indices = torch.randperm(input.size(0), device=input.device)[:100000]
-            sample = input[indices].to(torch.float32)
+        max_size = 100000
+        sample = input.flatten() if self.dim is None else input
+        if sample.size(0) > max_size:
+            # randint instead of randperm, which needs a lot of memory for large inputs
+            sample = sample[torch.randint(sample.size(0), (max_size,), device=input.device)]
         q_min = torch.quantile(sample, q=self.quantile, dim=self.dim, keepdim=True)
         q_max = torch.quantile(sample, q=1 - self.quantile, dim=self.dim, keepdim=True)
-        self.update(q_min, q_max)
+        if self.min_val is None:
+            if q_min.isfinite().all() and q_max.isfinite().all():
+                self.min_val, self.max_val = q_min, q_max
+        else:
+            self.update(q_min, q_max)
 
     def update(self, new_min: Tensor, new_max: Tensor):
+        # ignore non-finite inputs, otherwise the range would stay non-finite forever
+        new_min = torch.where(new_min.isfinite(), new_min, self.min_val)
+        new_max = torch.where(new_max.isfinite(), new_max, self.max_val)
         if self.method == "ema":
             self.min_val = self.beta * self.min_val + (1 - self.beta) * new_min
             self.max_val = self.beta * self.max_val + (1 - self.beta) * new_max
@@ -382,8 +412,6 @@ class Observer(torch.nn.Module):
 
     @torch.no_grad()
     def forward(self, input: Tensor):
-        if self.observation_count == self.obs_start:
-            self.init_vals(input)
-        elif self.obs_start < self.observation_count < self.obs_stop:
+        if self.obs_start <= self.observation_count < self.obs_stop:
             self.observe(input)
         self.observation_count += 1

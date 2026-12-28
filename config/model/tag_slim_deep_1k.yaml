@@ -4,6 +4,8 @@ net:
  num_blocks: 10
 
  num_heads: 1
+ mlp_ratio: 1
+ mix_streams: true
 
 defaults:
  - tag_slim

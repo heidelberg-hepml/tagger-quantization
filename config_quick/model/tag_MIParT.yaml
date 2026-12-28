@@ -9,6 +9,7 @@ net:
  _partial_: true
  input_dim: null
  num_classes: null
+ use_amp: ${model.use_amp}
 
 defaults:
  - framesnet: identity

@@ -5,7 +5,7 @@ use_amp: false
 attention_backend: xformers
 
 net:
- _target_: lgatr.nets.lgatr_slim.LGATrSlim
+ _target_: lgatr.nets.LGATrSlim
  _partial_: true
 
  in_v_channels: 1
@@ -19,7 +19,8 @@ net:
  num_heads: 8
  mlp_ratio: 4
  attn_ratio: 1
- compile: true
+ lightcone: true
+ mix_streams: false
 
 defaults:
  - framesnet: identity

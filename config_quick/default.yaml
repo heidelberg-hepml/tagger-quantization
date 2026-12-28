@@ -9,6 +9,8 @@ seed: null
 debug: false
 use_float64: false
 float32_matmul_precision: highest
+autocast_bfloat16: false # float16 by default, also supported on older GPUs
+compile: false # torch.compile for net and learned frames, takes a few minutes in the first step
 
 weightquant:
  use: false

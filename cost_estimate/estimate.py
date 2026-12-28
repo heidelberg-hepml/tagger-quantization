@@ -1,7 +1,10 @@
 """
 Global comments
-- Neglect contributions from linear_in and linear_out
+- Aim for 10% accuracy in the total cost
+- Neglect the input features and contributions from linear_in and linear_out
 - Neglect terms that are O(channels*seqlen), except if they use bits_fp
+- Neglect the rescaling of quantized inputs
+- Count operations on fourmomenta and frames with bits_fp, although we use float64 in practice
 - Bitops estimates the number of multiplications; we roughly say that additions = multiplications
 """
 
@@ -68,6 +71,7 @@ def llocatransformer_cost(
     layers_framesnet=2,
     hidden_v_fraction=0.5,
     is_global=False,
+    framesnet_fp=False,
     factor_default=1,
     factor_aw=1,
     factor_aa=1,
@@ -91,42 +95,49 @@ def llocatransformer_cost(
         # - factor 4 for f2f_QKV (3) and f2f_output (1)
         n_vectors = 4 * channels * hidden_v_fraction // 4
         # - factor 4**2 for 4x4 matrix multiplication
-        cost_frame2frame = blocks * seqlen * n_vectors * factor_fpfp * 4**2
+        # - runs in the same precision as attention, thanks to light-cone coordinates
+        cost_frame2frame = blocks * seqlen * n_vectors * factor_default * 4**2
     else:
         cost_frame2frame = 0
 
     # framesnet cost
+    # - framesnet_fp: linear layers use bits_fp instead of bits_a
     num_edges = (seqlen + 3) * (seqlen + 2)  # because of spurions
+    factor_framesnet = factor_fpfp if framesnet_fp else factor_aa
     cost_framesnet_in = linear_cost(
         dim_1=15,
         dim_2=channels_framesnet,
-        factor=factor_aa,
-        factor_bias=factor_aa,
+        factor=factor_framesnet,
+        factor_bias=factor_framesnet,
     )
     cost_framesnet_out = linear_cost(
         dim_1=channels_framesnet,
         dim_2=3,
-        factor=factor_aa,
-        factor_bias=factor_aa,
+        factor=factor_framesnet,
+        factor_bias=factor_framesnet,
     )
     cost_framesnet_middle = linear_cost(
         dim_1=channels_framesnet,
         dim_2=channels_framesnet,
-        factor=factor_aa,
-        factor_bias=factor_aa,
+        factor=factor_framesnet,
+        factor_bias=factor_framesnet,
     )
     cost_framesnet_middle *= layers_framesnet - 1
     cost_framesnet = cost_framesnet_in + cost_framesnet_out + cost_framesnet_middle
+    # - 33 multiplications per edge for the invariant mass, softmax and vector aggregation
+    # - one activation function per hidden channel
+    cost_framesnet += (33 + layers_framesnet * channels_framesnet) * factor_fpfp
     cost_framesnet *= num_edges
 
     # rough estimate for orthonormalization cost
     empirical_operations_per_frame = (
         300  # estimated using https://github.com/SamirMoustafa/torch-operation-counter
     )
-    cost_orthonormalization = empirical_operations_per_frame * factor_fpfp
     if not is_global:
         # need a different frame for each particle
-        cost_orthonormalization *= seqlen
+        # - 400 operations to prepare the frame-to-frame transformations
+        empirical_operations_per_frame = (empirical_operations_per_frame + 400) * seqlen
+    cost_orthonormalization = empirical_operations_per_frame * factor_fpfp
 
     cost = cost_transformer + cost_frame2frame + cost_framesnet + cost_orthonormalization
     return cost
@@ -137,6 +148,7 @@ def particletransformer_cost(
     seqlen,
     channels,
     channels_pair,
+    blocks_cls=2,
     layers_pair=3,
     mlp_ratio=4,
     attn_ratio=1,
@@ -145,13 +157,12 @@ def particletransformer_cost(
     factor_aa=1,
     factor_fpfp=1,
 ):
-    # - neglect difference between self-attention and class-attention blocks
     # - neglect cost of adding edge features to attention scores
     cost_transformer = transformer_cost(
         blocks=blocks,
         seqlen=seqlen,
         channels=channels,
-        mlp_ratio=mlp_ratio * 1.5,  # ParT uses GLU
+        mlp_ratio=mlp_ratio,
         attn_ratio=attn_ratio,
         factor_default=factor_default,
         factor_aw=factor_aw,
@@ -159,16 +170,34 @@ def particletransformer_cost(
         factor_fpfp=factor_fpfp,
     )
 
-    # precomput learnable attention bias
-    cost_pairembed = seqlen**2 * channels_pair**2 * factor_aw
-    cost_pairembed *= layers_pair
+    # extra layer normalizations after attention and on the MLP hidden layer
+    # - factor 3 for square, mean, normalization
+    cost_ln = blocks * 3 * factor_fpfp * seqlen * channels * (1 + mlp_ratio)
+
+    # class-attention blocks
+    # - neglect operations on the class token, only K, V projections act on all particles
+    cost_cls = linear_cost(
+        dim_1=channels, dim_2=channels * attn_ratio, factor=factor_aw, factor_bias=factor_aa
+    )
+    cost_cls *= blocks_cls * 2 * seqlen
+
+    # precompute learnable attention bias
+    # - pair features are symmetric, so only the lower triangle is evaluated
+    num_pairs = seqlen * (seqlen + 1) // 2
+    cost_pairembed = linear_cost(
+        dim_1=channels_pair, dim_2=channels_pair, factor=factor_aw, factor_bias=factor_aa
+    )
+    # - neglect the input and output layers
+    cost_pairembed *= num_pairs * (layers_pair - 1)
 
     # embedding MLP
     cost_embed = linear_cost(
         dim_1=channels, dim_2=channels * mlp_ratio, factor=factor_aw, factor_bias=factor_aa
     )
+    # - factor 2 for proj_in, proj_out
+    cost_embed *= 2 * seqlen
 
-    cost = cost_transformer + cost_pairembed + cost_embed
+    cost = cost_transformer + cost_ln + cost_cls + cost_pairembed + cost_embed
     return cost
 
 
@@ -363,9 +392,10 @@ def get_cost_func(architecture):
 def estimate_flops(
     architecture: str,
     arch_kwargs,
+    factor_fpfp=1,
 ):
     func = get_cost_func(architecture)
-    factors = dict(factor_aw=1, factor_aa=1, factor_fpfp=1)
+    factors = dict(factor_aw=1, factor_aa=1, factor_fpfp=factor_fpfp)
     mul = func(
         **arch_kwargs,
         **factors,
@@ -413,11 +443,11 @@ def estimate_energy(
     elif mode == "H100-estimate":
 
         def get_energy(mul_op, dtype):
-            return 0.5 * get_energy_cost_estimate(machine="H100-PCle", dtype=dtype)
+            return get_energy_cost_estimate(machine="H100-PCle", dtype=dtype)
     elif mode == "A100-estimate":
 
         def get_energy(mul_op, dtype):
-            return 0.5 * get_energy_cost_estimate(machine="A100-PCle", dtype=dtype)
+            return get_energy_cost_estimate(machine="A100-PCle", dtype=dtype)
 
     else:
         raise ValueError(f"Unknown mode: {mode}")
@@ -453,7 +483,7 @@ def get_energy_cost_7nm_Horowitz(mul_op, dtype):
         return 1.310 if mul_op else 0.380
     elif dtype == "float16":
         return 0.340 if mul_op else 0.160
-    elif dtype == "bfloat16" or "float8":  # float8 not covered by Horowitz, but need placeholder
+    elif dtype in ["bfloat16", "float8"]:  # float8 not covered by Horowitz, but need placeholder
         return 0.210 if mul_op else 0.110
     elif dtype == "int32":
         return 1.480 if mul_op else 0.030
@@ -464,17 +494,19 @@ def get_energy_cost_7nm_Horowitz(mul_op, dtype):
 
 
 def get_energy_cost_estimate(machine, dtype):
+    # energy per floating point operation, a MAC counts as two operations
+    # - use the peak rates without sparsity, the H100 datasheet lists them with sparsity (factor 2)
     if machine == "H100-PCle":
         # https://resources.nvidia.com/en-us-hopper-architecture/nvidia-tensor-core-gpu-datasheet
         power = 350
         if dtype == "float64":
             tflops = 51
         elif dtype == "float32":
-            tflops = 756
+            tflops = 378
         elif dtype in ["float16", "bfloat16"]:
-            tflops = 1513
+            tflops = 756.5
         elif dtype in ["float8", "int8"]:
-            tflops = 3026
+            tflops = 1513
     elif machine == "A100-PCle":
         # https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/a100/pdf/nvidia-a100-datasheet-nvidia-us-2188504-web.pdf
         power = 300
